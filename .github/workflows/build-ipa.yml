@@ -1,0 +1,83 @@
+name: Build Juno GPS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Juno GPS for iOS
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Locate Xcode project
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT="$(find . -type d -name 'JunoGPS.xcodeproj' -print -quit)"
+          if [[ -z "$PROJECT" ]]; then
+            echo "::error::JunoGPS.xcodeproj was not found. Make sure the project ZIP was extracted and its contents were committed."
+            echo "Repository files:"
+            find . -maxdepth 4 -type f | sort | head -200
+            exit 1
+          fi
+          echo "project=$PROJECT" >> "$GITHUB_OUTPUT"
+          echo "Found project: $PROJECT"
+
+      - name: Show Xcode schemes
+        run: xcodebuild -list -project "${{ steps.locate.outputs.project }}"
+
+      - name: Build unsigned iOS app
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild \
+            -project "${{ steps.locate.outputs.project }}" \
+            -scheme JunoGPS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build/xcodebuild.log
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="$PWD/build/DerivedData/Build/Products/Release-iphoneos/JunoGPS.app"
+          test -d "$APP_PATH" || {
+            echo "::error::Build completed but JunoGPS.app was not found at $APP_PATH"
+            exit 1
+          }
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent build/ipa/Payload build/JunoGPS-unsigned.ipa
+          echo "Created build/JunoGPS-unsigned.ipa"
+
+      - name: Upload IPA and build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: JunoGPS-build-output
+          path: |
+            build/JunoGPS-unsigned.ipa
+            build/xcodebuild.log
+          if-no-files-found: warn
+          retention-days: 7
